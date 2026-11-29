@@ -1,0 +1,65 @@
+# Python bytecode and packaging output
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Test, coverage and type-checker caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data and logs
+/tmp/
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Playwright runtime output. Scenario and helper .py files remain trackable.
+**/Playwright/Pics/
+**/Playwright/Artifacts/
+**/Playwright/Reportes/
+
+# Proyecto BD_QA original (ya migrado a automation/); se conserva solo como referencia local
+/pruebas/
+/pruebas.zip
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# JavaScript dependencies
+node_modules/
+
+# Local scratch files
+/examples/
+/cosas/
+/image.png
+
+# Claude Code: configuración personal y bloqueos locales (las skills sí se versionan)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
