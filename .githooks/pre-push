@@ -1,0 +1,3 @@
+#!/bin/sh
+# Pre-push: verificación completa (lo mismo que corre la CI).
+npm run verify

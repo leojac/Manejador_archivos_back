@@ -1,0 +1,15 @@
+#!/bin/sh
+# Pre-commit: valida el nombre de la rama y corre la verificación rápida.
+branch=$(git symbolic-ref --short HEAD 2>/dev/null)
+
+case "$branch" in
+  feature/*|fix/*|hotfix/*|release/*|chore/*|docs/*|refactor/*|ci/*|test/*|"") ;;
+  *)
+    echo "Rama '$branch' no válida. Usa uno de estos prefijos:"
+    echo "  feature/ fix/ hotfix/ release/ chore/ docs/ refactor/ ci/ test/"
+    echo "Nunca se trabaja directo en main."
+    exit 1
+    ;;
+esac
+
+npm run check

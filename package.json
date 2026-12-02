@@ -1,0 +1,16 @@
+{
+  "name": "manejador-archivos-back",
+  "private": true,
+  "type": "module",
+  "description": "Scripts de desarrollo del backend (la API es Python/FastAPI).",
+  "scripts": {
+    "prepare": "git config core.hooksPath .githooks || echo \"Sin git: hooks no instalados\"",
+    "dev": "node scripts/py.mjs App.py",
+    "lint": "node scripts/py.mjs -m ruff check app tests scripts",
+    "typecheck": "node scripts/py.mjs -m mypy",
+    "test": "node scripts/py.mjs -m pytest -q",
+    "test:cov": "node scripts/py.mjs -m pytest -q --cov=app --cov-report=term-missing:skip-covered",
+    "check": "node scripts/py.mjs scripts/verify.py --quick",
+    "verify": "node scripts/py.mjs scripts/verify.py"
+  }
+}

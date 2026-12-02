@@ -1,5 +1,6 @@
 """Operaciones de imagen, PDF y documentos que antes ejecutaba la interfaz de escritorio."""
 
+import logging
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ import zipfile
 from PIL import Image, UnidentifiedImageError
 import img2pdf
 
+logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 OUTPUT_IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".ico": "ICO"}
@@ -115,6 +117,7 @@ def word_to_pdf(source: Path, output_dir: Path, name: str) -> Path:
 
         convert(str(source), str(output))
     except (ImportError, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        logger.warning("Falló la conversión de Word a PDF: %s", exc)
         raise FileOperationError(
             "No se pudo convertir el documento. En Windows instala Microsoft Word; en Linux instala LibreOffice."
         ) from exc
@@ -123,14 +126,23 @@ def word_to_pdf(source: Path, output_dir: Path, name: str) -> Path:
     return output
 
 
-def extract_zip_safely(archive: Path, destination: Path) -> None:
-    """Extrae un ZIP rechazando rutas que puedan escapar del directorio temporal."""
-    with zipfile.ZipFile(archive) as zipped:
-        if len(zipped.infolist()) > 10_000 or sum(item.file_size for item in zipped.infolist()) > 500 * 1024 * 1024:
-            raise FileOperationError("El ZIP excede los límites de extracción permitidos.")
-        base = destination.resolve()
-        for member in zipped.infolist():
-            target = (destination / member.filename).resolve()
-            if not target.is_relative_to(base):
-                raise FileOperationError("El ZIP contiene una ruta no permitida.")
-        zipped.extractall(destination)
+def extract_zip_safely(
+    archive: Path,
+    destination: Path,
+    max_entries: int = 10_000,
+    max_uncompressed_bytes: int = 500 * 1024 * 1024,
+) -> None:
+    """Extrae un ZIP rechazando rutas que puedan escapar del directorio y tamaños desmedidos."""
+    try:
+        with zipfile.ZipFile(archive) as zipped:
+            items = zipped.infolist()
+            if len(items) > max_entries or sum(item.file_size for item in items) > max_uncompressed_bytes:
+                raise FileOperationError("El ZIP excede los límites de extracción permitidos.")
+            base = destination.resolve()
+            for member in items:
+                target = (destination / member.filename).resolve()
+                if not target.is_relative_to(base):
+                    raise FileOperationError("El ZIP contiene una ruta no permitida.")
+            zipped.extractall(destination)
+    except zipfile.BadZipFile as exc:
+        raise FileOperationError("El archivo no es un ZIP válido.") from exc

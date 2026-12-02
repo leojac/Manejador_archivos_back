@@ -1,71 +1,71 @@
-"""Endpoints para las operaciones de archivos."""
+"""Endpoints para las operaciones de archivos.
 
+Las rutas solo reciben, validan y delegan: la lógica vive en `app.services.file_operations`.
+"""
+
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
-import shutil
-import tempfile
-from typing import Annotated
+from typing import Annotated, Any, TypeVar
 
-from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import get_settings
+from app.core.workspace import Workspace, get_workspace
+from app.schemas.files import ErrorResponse, OutputExtension, OutputName
 from app.services import file_operations as operations
 
-router = APIRouter(prefix="/files", tags=["Archivos"])
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+T = TypeVar("T")
+
+ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    413: {"model": ErrorResponse, "description": "El archivo supera el límite permitido."},
+    422: {"model": ErrorResponse, "description": "Archivo o parámetros no válidos."},
+    504: {"model": ErrorResponse, "description": "La operación excedió el tiempo permitido."},
+}
+
+router = APIRouter(prefix="/files", tags=["Archivos"], responses=ERROR_RESPONSES)
+
+# Tope de operaciones pesadas simultáneas; el resto de peticiones espera su turno.
+_slots = asyncio.Semaphore(get_settings().max_concurrent_operations)
+
+WorkspaceDep = Annotated[Workspace, Depends(get_workspace)]
+ZipUpload = Annotated[UploadFile, File(description="ZIP con imágenes")]
+SingleUpload = Annotated[UploadFile, File(description="Archivo a procesar")]
 
 
 async def _save_upload(upload: UploadFile, target: Path, allowed: set[str]) -> None:
+    """Guarda la subida por bloques y corta con 413 al pasar el límite configurado."""
     if Path(upload.filename or "").suffix.lower() not in allowed:
         raise HTTPException(status_code=422, detail="El tipo de archivo no está permitido.")
+    limit = get_settings().max_upload_bytes
     size = 0
     with target.open("wb") as destination:
         while chunk := await upload.read(1024 * 1024):
             size += len(chunk)
-            if size > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail="El archivo supera el límite de 100 MB.")
+            if size > limit:
+                raise HTTPException(
+                    status_code=413, detail=f"El archivo supera el límite de {limit // (1024 * 1024)} MB."
+                )
             destination.write(chunk)
 
 
-def _response(path: Path, background: BackgroundTasks, temp_dir: str) -> FileResponse:
-    background.add_task(shutil.rmtree, temp_dir, ignore_errors=True)
-    return FileResponse(path, filename=path.name)
+def _response(result: Path, workspace: Workspace, background: BackgroundTasks) -> FileResponse:
+    workspace.defer_cleanup(background)
+    return FileResponse(result, filename=result.name)
 
 
-async def _run(operation, *args) -> Path:
+async def _run(operation: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Ejecuta una operación síncrona en el pool de hilos, con tope de concurrencia y tiempo límite."""
+    timeout = get_settings().operation_timeout_seconds
     try:
-        return await run_in_threadpool(operation, *args)
+        async with _slots, asyncio.timeout(timeout):
+            return await run_in_threadpool(operation, *args, **kwargs)
     except operations.FileOperationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/compress-image")
-async def compress_image(
-    background: BackgroundTasks,
-    file: Annotated[UploadFile, File()],
-    name: Annotated[str, Form(min_length=1, max_length=120)] = "imagen_comprimida",
-):
-    temp = tempfile.mkdtemp(prefix="manejador-")
-    root = Path(temp)
-    source = root / (Path(file.filename or "image.jpg").name)
-    await _save_upload(file, source, operations.IMAGE_EXTENSIONS)
-    result = await _run(operations.compress_image, source, root, name)
-    return _response(result, background, temp)
-
-
-@router.post("/convert-image")
-async def convert_image(
-    background: BackgroundTasks,
-    file: Annotated[UploadFile, File()],
-    name: Annotated[str, Form(min_length=1, max_length=120)],
-    extension: Annotated[str, Form()],
-):
-    temp = tempfile.mkdtemp(prefix="manejador-")
-    root = Path(temp)
-    source = root / Path(file.filename or "image.jpg").name
-    await _save_upload(file, source, operations.IMAGE_EXTENSIONS)
-    result = await _run(operations.convert_image, source, root, name, extension)
-    return _response(result, background, temp)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="La operación tardó demasiado y se canceló.") from exc
 
 
 async def _zip_to_dir(file: UploadFile, root: Path) -> Path:
@@ -73,59 +73,93 @@ async def _zip_to_dir(file: UploadFile, root: Path) -> Path:
     await _save_upload(file, archive, {".zip"})
     extracted = root / "input"
     extracted.mkdir()
-    await _run(operations.extract_zip_safely, archive, extracted)
+    settings = get_settings()
+    await _run(
+        operations.extract_zip_safely,
+        archive,
+        extracted,
+        max_entries=settings.max_zip_entries,
+        max_uncompressed_bytes=settings.max_zip_uncompressed_bytes,
+    )
     archive.unlink()
     return extracted
 
 
-@router.post("/images-to-pdf")
+@router.post("/compress-image", response_class=FileResponse)
+async def compress_image(
+    background: BackgroundTasks,
+    workspace: WorkspaceDep,
+    file: SingleUpload,
+    request: Request,
+    name: OutputName = "imagen_comprimida",
+) -> FileResponse:
+    form = await request.form()
+    if "name" in form and not str(form["name"]).strip():
+        raise HTTPException(status_code=422, detail="Indica un nombre de salida válido.")
+    source = workspace.path / Path(file.filename or "image.jpg").name
+    await _save_upload(file, source, operations.IMAGE_EXTENSIONS)
+    result = await _run(operations.compress_image, source, workspace.path, name)
+    return _response(result, workspace, background)
+
+
+@router.post("/convert-image", response_class=FileResponse)
+async def convert_image(
+    background: BackgroundTasks,
+    workspace: WorkspaceDep,
+    file: SingleUpload,
+    name: OutputName,
+    extension: OutputExtension,
+) -> FileResponse:
+    source = workspace.path / Path(file.filename or "image.jpg").name
+    await _save_upload(file, source, operations.IMAGE_EXTENSIONS)
+    result = await _run(operations.convert_image, source, workspace.path, name, extension)
+    return _response(result, workspace, background)
+
+
+@router.post("/images-to-pdf", response_class=FileResponse)
 async def images_to_pdf(
     background: BackgroundTasks,
-    file: Annotated[UploadFile, File(description="ZIP con imágenes")],
-    name: Annotated[str, Form(min_length=1, max_length=120)] = "imagenes",
-):
-    temp = tempfile.mkdtemp(prefix="manejador-")
-    root = Path(temp)
-    source_dir = await _zip_to_dir(file, root)
-    result = await _run(operations.images_to_pdf, source_dir, root, name)
-    return _response(result, background, temp)
+    workspace: WorkspaceDep,
+    file: ZipUpload,
+    name: OutputName = "imagenes",
+) -> FileResponse:
+    source_dir = await _zip_to_dir(file, workspace.path)
+    result = await _run(operations.images_to_pdf, source_dir, workspace.path, name)
+    return _response(result, workspace, background)
 
 
-@router.post("/compress-folder")
+@router.post("/compress-folder", response_class=FileResponse)
 async def compress_folder(
     background: BackgroundTasks,
-    file: Annotated[UploadFile, File(description="ZIP con imágenes")],
-    name: Annotated[str, Form(min_length=1, max_length=120)] = "imagenes_comprimidas",
-):
-    temp = tempfile.mkdtemp(prefix="manejador-")
-    root = Path(temp)
-    source_dir = await _zip_to_dir(file, root)
-    result = await _run(operations.compress_images_zip, source_dir, root, name)
-    return _response(result, background, temp)
+    workspace: WorkspaceDep,
+    file: ZipUpload,
+    name: OutputName = "imagenes_comprimidas",
+) -> FileResponse:
+    source_dir = await _zip_to_dir(file, workspace.path)
+    result = await _run(operations.compress_images_zip, source_dir, workspace.path, name)
+    return _response(result, workspace, background)
 
 
-@router.post("/folder-to-pdf")
+@router.post("/folder-to-pdf", response_class=FileResponse)
 async def folder_to_pdf(
     background: BackgroundTasks,
-    file: Annotated[UploadFile, File(description="ZIP con imágenes")],
-    name: Annotated[str, Form(min_length=1, max_length=120)] = "imagenes",
-):
-    temp = tempfile.mkdtemp(prefix="manejador-")
-    root = Path(temp)
-    source_dir = await _zip_to_dir(file, root)
-    result = await _run(operations.compress_folder_to_pdf, source_dir, root, name)
-    return _response(result, background, temp)
+    workspace: WorkspaceDep,
+    file: ZipUpload,
+    name: OutputName = "imagenes",
+) -> FileResponse:
+    source_dir = await _zip_to_dir(file, workspace.path)
+    result = await _run(operations.compress_folder_to_pdf, source_dir, workspace.path, name)
+    return _response(result, workspace, background)
 
 
-@router.post("/word-to-pdf")
+@router.post("/word-to-pdf", response_class=FileResponse)
 async def word_to_pdf(
     background: BackgroundTasks,
-    file: Annotated[UploadFile, File()],
-    name: Annotated[str, Form(min_length=1, max_length=120)] = "documento",
-):
-    temp = tempfile.mkdtemp(prefix="manejador-")
-    root = Path(temp)
-    source = root / Path(file.filename or "document.docx").name
+    workspace: WorkspaceDep,
+    file: SingleUpload,
+    name: OutputName = "documento",
+) -> FileResponse:
+    source = workspace.path / Path(file.filename or "document.docx").name
     await _save_upload(file, source, {".docx"})
-    result = await _run(operations.word_to_pdf, source, root, name)
-    return _response(result, background, temp)
+    result = await _run(operations.word_to_pdf, source, workspace.path, name)
+    return _response(result, workspace, background)
