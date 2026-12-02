@@ -54,7 +54,8 @@ Los hooks se instalan solos con `npm install` (script `prepare`, que apunta git 
 | --- | --- |
 | Pre-commit | Valida el prefijo de la rama y corre `npm run check` |
 | Pre-push | Corre `npm run verify` |
-| CI | Corre `npm run verify` en Linux, con las mismas herramientas |
+| CI de GitHub | `.github/workflows/ci.yml` corre `npm run verify` en Linux al subir a `main` y en cada pull request dirigido a `main` |
+| CI de Gitea | `.gitea/workflows/ci.yml` corre `npm run verify` en Linux |
 
 La rama protegida no se integra con la CI en rojo.
 
