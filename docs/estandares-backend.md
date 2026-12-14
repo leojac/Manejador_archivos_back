@@ -18,6 +18,7 @@ Guía para construir, probar y entregar cualquier backend del equipo en FastAPI 
 12. [Windows, codificación y procesos](#12-windows-codificación-y-procesos)
 13. [Documentación](#13-documentación)
 14. [Checklist antes de integrar](#14-checklist-antes-de-integrar)
+15. [Docker y puertos](#15-docker-y-puertos)
 
 ---
 
@@ -82,7 +83,7 @@ La CI **no** debe ser donde se descubren los errores. Todo proyecto trae `script
 | `.env.example` | Cada variable `APP_*` que lee `core/config.py` está documentada, y al revés |
 | Reglas de código | Sin `print`, sin `os.environ`/`os.getenv` fuera de `config.py`, sin `shell=True`, sin `except:` ni `except Exception: pass` mudos |
 | Archivos versionados | Sin `.env`, llaves, `.venv` ni `__pycache__` en git |
-| pytest + cobertura | Pruebas con cobertura de ramas y piso global de 65 % (solo en `verify`) |
+| pytest + cobertura | Pruebas con cobertura de ramas y piso global de 80 % (solo en `verify`) |
 
 Reglas:
 
@@ -92,24 +93,24 @@ Reglas:
 
 ## 5. Arquitectura
 
-El backend se organiza por capas y las dependencias solo van hacia abajo.
+El backend se organiza por función del producto, no por tipo de archivo, y dentro de cada función las dependencias solo van hacia abajo.
 
 ```text
-app/main.py          Crea la app, CORS, /health, handlers de error y routers.
-app/routes/          HTTP y WebSocket: reciben, validan con schemas y delegan. Sin lógica de negocio.
-app/schemas/         Contratos Pydantic de entrada y salida.
-app/services/        Casos de uso: reglas, orquestación y errores de negocio.
-app/repositories/    Acceso a datos (solo si el proyecto persiste): consultas, proyecciones, agregaciones.
-app/core/            Infraestructura: config.py (variables de entorno), seguridad, workspace, colas, caché.
-app/utils/           Clientes externos y utilidades puras.
-tests/               Espejo de app/: core, routes, services...
+app/main.py          Crea la app, CORS y routers; registra el manejo de errores antes de CORS.
+app/<función>/       Una carpeta por función del producto (`archivos/`, `clientes/`...):
+  router.py            HTTP y WebSocket: reciben, validan con schemas y delegan. Sin lógica de negocio.
+  schemas.py           Contratos Pydantic de entrada y salida.
+  service.py           Casos de uso: reglas, orquestación y errores de negocio.
+  repository.py        Acceso a datos (solo si el proyecto persiste): consultas, proyecciones, agregaciones.
+app/core/            Infraestructura: config.py, errors.py, health.py, seguridad, workspace, colas, caché.
+tests/               Espejo de app/: tests/archivos, tests/core...
 scripts/             verify.py, py.mjs y utilidades de operación.
 docs/                Guías del proyecto, enlazadas desde docs/README.md.
 ```
 
 **Reglas de dependencia**
 
-- `routes → services → repositories`. Un repositorio no importa un servicio y un servicio no conoce `Request` ni `WebSocket`.
+- `router → service → repository`. Un repositorio no importa un servicio y un servicio no conoce `Request` ni `WebSocket`.
 - **Endpoint delgado:** valida, llama a un servicio y responde. Si la ruta tiene más de unas cuantas líneas de lógica, esa lógica va en un servicio.
 - **Configuración desde `core/config.py`**, nunca con `os.getenv` ni `os.environ` disperso (lo comprueba `verify`). Una variable nueva va en `Settings` y en `.env.example`, con comentario y valor por defecto razonable.
 - **La configuración falla al arrancar** si es insegura o inválida (por ejemplo, CORS `*` en producción), no en la primera petición.
@@ -118,7 +119,7 @@ docs/                Guías del proyecto, enlazadas desde docs/README.md.
 
 **Nombres**
 
-- Carpetas y módulos en `snake_case` minúsculas (`services`, `core`).
+- Carpetas y módulos en `snake_case` minúsculas (`archivos`, `core`).
 - Rutas en inglés y `kebab-case` (`/compress-image`); mensajes de error en español.
 - Si la entidad tiene un ID funcional visible (`ARC-0007`), se distingue del `_id` técnico de Mongo y se documenta el prefijo.
 
@@ -145,7 +146,7 @@ docs/                Guías del proyecto, enlazadas desde docs/README.md.
 
 ### Schemas (Pydantic v2)
 
-- **Entrada:** un modelo de request con `Field` y límites (`max_length`, `ge`, `le`): `timeout: int = Field(60, ge=1, le=300)`. En formularios, `Form(min_length=1, max_length=120)`. Los tipos `Annotated` reutilizables (`OutputName`) viven en `schemas/`.
+- **Entrada:** un modelo de request con `Field` y límites (`max_length`, `ge`, `le`): `timeout: int = Field(60, ge=1, le=300)`. En formularios, `Form(min_length=1, max_length=120)`. Los tipos `Annotated` reutilizables (`OutputName`) viven en el `schemas.py` del módulo (`app/archivos/schemas.py`).
 - **Salida:** `response_model` en toda ruta que devuelve JSON, incluido `/health`. Los campos nuevos son **opcionales** o con valor por defecto (`Field(default_factory=list)`), para no romper documentos viejos ni versiones anteriores del front.
 - **Validadores** (`field_validator`, `model_validator`) para normalizar y rechazar duplicados; no se valida a mano en el servicio.
 - **No exponer `_id` de Mongo**; se usan IDs funcionales.
@@ -173,7 +174,7 @@ docs/                Guías del proyecto, enlazadas desde docs/README.md.
 
 ### Errores y observabilidad
 
-- Un **handler global** registra la excepción en el servidor (`logger.exception`) y responde `500` con un mensaje genérico, sin detalles internos.
+- `register_error_handling` (`core/errors.py`) registra la excepción una sola vez en el servidor (`logger.exception`), responde `500` con un mensaje genérico, sin detalles internos, y asigna a cada petición un `request_id` que va en la respuesta, en `X-Request-ID` y en el log. Se llama **antes** de agregar `CORSMiddleware`.
 - Los errores esperados del servicio son una excepción propia (`FileOperationError`) que la ruta traduce a un código HTTP; el servicio no importa `HTTPException`.
 - Existe `/health` sin autenticación ni dependencias pesadas.
 - Los logs usan `logging` con nivel configurable; nunca `print` (lo comprueba `verify`).
@@ -214,8 +215,8 @@ Cada regla se prueba en el nivel más bajo que la detecte. La base real y los se
 | Nivel | Qué cubre | Dónde |
 | --- | --- | --- |
 | Unidad | Funciones puras, configuración, normalizadores, conversiones. Sin red ni Mongo | `tests/<área>/test_*.py` |
-| Servicio | Casos de uso; con repositorio simulado si hay base de datos | `tests/services/test_*.py` |
-| Ruta | Contrato HTTP con `TestClient`, auth simulada por `get_current_user` | `tests/routes/test_*_routes.py` |
+| Servicio | Casos de uso; con repositorio simulado si hay base de datos | `tests/<función>/test_service.py` |
+| Ruta | Contrato HTTP con `TestClient`, auth simulada por `get_current_user` | `tests/<función>/test_router.py` |
 | Integración | Mongo real aislado, cola, worker | `tests/integration`, marca `mongo` |
 
 ### Cómo escribirlas
@@ -233,7 +234,7 @@ Cada regla se prueba en el nivel más bajo que la detecte. La base real y los se
 
 | Alcance | Meta |
 | --- | --- |
-| Global (piso, con ramas) | 65 % mínimo; `verify` y la CI fallan por debajo |
+| Global (piso, con ramas) | 80 % mínimo; `verify` y la CI fallan por debajo |
 | Código nuevo | 80 % o más |
 | Reglas de negocio, conversiones y seguridad | 100 % |
 | Siguiente escalón global | 70 %, empezando por lo que está por debajo de 50 % |
@@ -272,7 +273,7 @@ Todo vive en `pyproject.toml`.
 - **Al cambiar una respuesta de la API:** (1) actualiza el schema Pydantic, (2) regenera el OpenAPI que consume el front, (3) corre la comprobación de tipos del front y (4) ajusta sus tipos.
 - **Compatibilidad hacia atrás:** campos nuevos opcionales o con valor por defecto en el backend; los registros viejos no los traen.
 - **Un estado o tipo nuevo implica cuatro cambios:** su prueba, su etiqueta en el front, su explicación en la referencia de usuario y su entrada en la documentación. Lo desconocido se muestra tal cual, nunca como un valor engañoso.
-- **Los errores siempre tienen la forma `{"detail": "..."}`**, también el `500`, para que el front los muestre sin casos especiales.
+- **Los errores siempre tienen la forma `{"detail": "texto", "request_id": "..."}`**, también el `404`, el `422` y el `500` (ver el estándar de errores), para que el front los muestre sin casos especiales. El `422` solo nombra los campos a revisar y nunca devuelve el valor enviado.
 
 ## 12. Windows, codificación y procesos
 
@@ -307,3 +308,14 @@ Todo vive en `pyproject.toml`.
 - [ ] Si cambió el contrato: OpenAPI regenerado y tipos del front actualizados.
 - [ ] Si hay un estado o tipo nuevo: prueba, etiqueta en el front, referencia y documentación.
 - [ ] Las variables nuevas están en `.env.example` y en `Settings`, y el README y `docs/` están al día.
+- [ ] La imagen de Docker construye y responde `/health` (`docker compose -f docker-compose.prod.yml up --build`).
+
+## 15. Docker y puertos
+
+- **Archivos:** `Dockerfile` (multi-stage), `.dockerignore` y `docker-compose.prod.yml`. `verify` falla si falta alguno.
+- **Imagen:** Python 3.13 slim, solo `requirements.txt` (nada de pruebas ni lint), usuario sin privilegios, `APP_ENV=production` por defecto y healthcheck con Python a `GET /health`. No lleva `tests/`, `docs/`, `.env`, `.venv` ni cachés.
+- **Puerto:** dentro del contenedor la API escucha siempre en `0.0.0.0:8000`. `APP_PORT` (en `.env`) es el puerto del host que publica Compose y el de `python App.py` en local; cada proyecto tiene el suyo según la tabla de puertos de los estándares (aquí, 8000).
+- **CORS:** el valor por defecto acepta el front en local (5174) y en Docker (8084). En otro despliegue se define `APP_CORS_ORIGINS` con orígenes explícitos.
+- **Dependencias de sistema opcionales:** LibreOffice (Word a PDF en Linux) entra solo con `INSTALL_LIBREOFFICE=true`, porque suma cientos de MB.
+- **Secretos:** por variables del despliegue; nunca `ARG`, `ENV` ni `COPY` en el Dockerfile.
+- **CI:** después de `npm run verify` se construye la imagen y se prueba `/health`; la imagen no vuelve a correr las pruebas.

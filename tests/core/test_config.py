@@ -7,7 +7,12 @@ def test_valores_por_defecto():
     settings = load_settings({})
 
     assert settings.environment == "development"
-    assert settings.cors_origins == ("http://localhost:5173", "http://127.0.0.1:5173")
+    assert settings.cors_origins == (
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "http://localhost:8084",
+        "http://127.0.0.1:8084",
+    )
     assert settings.max_upload_bytes == 100 * MB
     assert settings.port == 8000
     assert not settings.is_production

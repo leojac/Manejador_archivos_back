@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 CONFIG_MODULE = APP / "core" / "config.py"
 PY_DIRS = ["app", "tests", "scripts"]
-REQUIRED_TOOLS = {"ruff": "ruff", "mypy": "mypy", "pytest": "pytest", "pytest_cov": "pytest-cov", "httpx2": "httpx2"}
-REQUIRED_FILES = ["README.md", ".env.example", ".gitignore", "pyproject.toml", "requirements.txt", "requirements-dev.txt"]
+REQUIRED_TOOLS = {"ruff": "ruff", "mypy": "mypy", "pytest": "pytest", "pytest_cov": "pytest-cov", "httpx2": "httpx2", "pip_audit": "pip-audit"}
+REQUIRED_FILES = ["README.md", ".env.example", ".gitignore", "pyproject.toml", "requirements.txt", "requirements-dev.txt", "Dockerfile", ".dockerignore", "docker-compose.prod.yml"]
 FORBIDDEN_TRACKED = [r"(^|/)\.env$", r"(^|/)\.env\.(?!example$)", r"(^|/)\.venv/", r"\.(pem|key|p12|pfx)$", r"__pycache__/"]
 
 
@@ -176,6 +176,11 @@ def check_tracked_files() -> list[str]:
     ]
 
 
+def check_dependency_audit() -> list[str]:
+    """Estándar de seguridad: auditoría de dependencias en cada cambio (necesita red)."""
+    return run_command(["-m", "pip_audit", "-r", "requirements.txt", "--progress-spinner", "off"])
+
+
 def check_tests() -> list[str]:
     return run_command(["-m", "pytest", "-q", "--cov=app", "--cov-report=term-missing:skip-covered"])
 
@@ -198,6 +203,7 @@ def main() -> int:
     runner.step("Reglas de código del estándar", check_code_rules)
     runner.step("Archivos versionados", check_tracked_files)
     if not args.quick:
+        runner.step("Auditoría de dependencias (pip-audit)", check_dependency_audit)
         runner.step("pytest + cobertura", check_tests)
 
     print("\n=== Resumen ===")

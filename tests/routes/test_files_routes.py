@@ -5,7 +5,7 @@ import pytest
 
 from app.core import workspace as workspace_module
 from app.main import create_app
-from app.routes import files as files_routes
+from app.archivos import router as files_routes
 
 API = "/api/v1/files"
 
@@ -114,7 +114,7 @@ def test_zip_con_demasiados_archivos_responde_422(monkeypatch, zip_with_images):
 
 
 def test_word_to_pdf_devuelve_el_pdf_generado(client, monkeypatch):
-    def fake_word_to_pdf(source: Path, output_dir: Path, name: str) -> Path:
+    def fake_word_to_pdf(source: Path, output_dir: Path, name: str, **kwargs) -> Path:
         output = output_dir / f"{name}.pdf"
         output.write_bytes(b"%PDF-falso")
         return output
@@ -167,7 +167,8 @@ def test_un_error_inesperado_responde_500_sin_filtrar_detalles(monkeypatch, png_
     response = client.post(f"{API}/compress-image", files={"file": ("foto.png", png_bytes, "image/png")})
 
     assert response.status_code == 500
-    assert response.json() == {"detail": "Error interno del servidor."}
+    assert response.json()["detail"] == "Error interno del servidor."
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
     assert "secreto-interno" not in response.text
 
 

@@ -1,21 +1,22 @@
 """Endpoints para las operaciones de archivos.
 
-Las rutas solo reciben, validan y delegan: la lógica vive en `app.services.file_operations`.
+Las rutas solo reciben, validan y delegan: la lógica vive en `app.archivos.service`.
 """
 
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, TypeVar
+from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.workspace import Workspace, get_workspace
-from app.schemas.files import ErrorResponse, OutputExtension, OutputName
-from app.services import file_operations as operations
+from app.archivos.schemas import ErrorResponse, OutputExtension, OutputName
+from app.archivos import service as operations
 
 T = TypeVar("T")
 
@@ -35,9 +36,15 @@ ZipUpload = Annotated[UploadFile, File(description="ZIP con imágenes")]
 SingleUpload = Annotated[UploadFile, File(description="Archivo a procesar")]
 
 
+def _upload_path(upload: UploadFile, directory: Path, default_suffix: str) -> Path:
+    """Ruta de guardado con nombre generado por el servidor; del cliente solo se toma la extensión."""
+    suffix = Path(upload.filename or "").suffix.lower() or default_suffix
+    return directory / f"subida-{uuid4().hex[:8]}{suffix}"
+
+
 async def _save_upload(upload: UploadFile, target: Path, allowed: set[str]) -> None:
     """Guarda la subida por bloques y corta con 413 al pasar el límite configurado."""
-    if Path(upload.filename or "").suffix.lower() not in allowed:
+    if target.suffix.lower() not in allowed:
         raise HTTPException(status_code=422, detail="El tipo de archivo no está permitido.")
     limit = get_settings().max_upload_bytes
     size = 0
@@ -96,7 +103,7 @@ async def compress_image(
     form = await request.form()
     if "name" in form and not str(form["name"]).strip():
         raise HTTPException(status_code=422, detail="Indica un nombre de salida válido.")
-    source = workspace.path / Path(file.filename or "image.jpg").name
+    source = _upload_path(file, workspace.path, ".jpg")
     await _save_upload(file, source, operations.IMAGE_EXTENSIONS)
     result = await _run(operations.compress_image, source, workspace.path, name)
     return _response(result, workspace, background)
@@ -110,7 +117,7 @@ async def convert_image(
     name: OutputName,
     extension: OutputExtension,
 ) -> FileResponse:
-    source = workspace.path / Path(file.filename or "image.jpg").name
+    source = _upload_path(file, workspace.path, ".jpg")
     await _save_upload(file, source, operations.IMAGE_EXTENSIONS)
     result = await _run(operations.convert_image, source, workspace.path, name, extension)
     return _response(result, workspace, background)
@@ -157,9 +164,10 @@ async def word_to_pdf(
     background: BackgroundTasks,
     workspace: WorkspaceDep,
     file: SingleUpload,
-    name: OutputName = "documento",
+    name: Annotated[OutputName, Form()] = "documento",
 ) -> FileResponse:
-    source = workspace.path / Path(file.filename or "document.docx").name
+    source = _upload_path(file, workspace.path, ".docx")
     await _save_upload(file, source, {".docx"})
-    result = await _run(operations.word_to_pdf, source, workspace.path, name)
+    timeout = get_settings().operation_timeout_seconds
+    result = await _run(operations.word_to_pdf, source, workspace.path, name, timeout=timeout)
     return _response(result, workspace, background)

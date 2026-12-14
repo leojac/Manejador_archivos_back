@@ -10,6 +10,8 @@ import os
 
 MB = 1024 * 1024
 LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+# El front de manejador_archivos en local (DEV_PORT 5174) y en Docker (APP_PORT 8084).
+DEFAULT_CORS_ORIGINS = "http://localhost:5174,http://127.0.0.1:5174,http://localhost:8084,http://127.0.0.1:8084"
 
 
 @dataclass(frozen=True)
@@ -48,7 +50,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     source = os.environ if env is None else env
     origins = tuple(
         item.strip()
-        for item in source.get("APP_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+        for item in source.get("APP_CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
         if item.strip()
     )
     settings = Settings(

@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 from PIL import Image, UnidentifiedImageError
@@ -12,7 +13,8 @@ import img2pdf
 logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
-OUTPUT_IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".ico": "ICO"}
+OUTPUT_IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP", ".ico": "ICO"}
+TRANSPARENT_FORMATS = {".png", ".webp", ".ico"}
 
 
 class FileOperationError(ValueError):
@@ -30,12 +32,16 @@ def _images(directory: Path) -> list[Path]:
     return sorted(p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
 
 
+def _has_transparency(image: Image.Image) -> bool:
+    return "A" in image.getbands() or "transparency" in image.info
+
+
 def compress_image(source: Path, output_dir: Path, name: str) -> Path:
     output = output_dir / f"{_safe_name(name)}.jpg"
     try:
         with Image.open(source) as image:
             image.convert("RGB").save(output, "JPEG", optimize=True, quality=50)
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise FileOperationError("El archivo no es una imagen válida.") from exc
     return output
 
@@ -43,16 +49,17 @@ def compress_image(source: Path, output_dir: Path, name: str) -> Path:
 def convert_image(source: Path, output_dir: Path, name: str, extension: str) -> Path:
     extension = extension.lower()
     if extension not in OUTPUT_IMAGE_FORMATS:
-        raise FileOperationError("Formato no permitido. Usa .ico, .png, .jpg o .jpeg.")
+        raise FileOperationError("Formato no permitido. Usa .ico, .png, .jpg, .jpeg o .webp.")
     output = output_dir / f"{_safe_name(name)}{extension}"
     try:
         with Image.open(source) as image:
-            converted = image.convert("RGBA" if extension == ".ico" else "RGB")
+            keep_alpha = extension == ".ico" or (extension in TRANSPARENT_FORMATS and _has_transparency(image))
+            converted = image.convert("RGBA" if keep_alpha else "RGB")
             if extension == ".ico":
                 converted.save(output, sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
             else:
                 converted.save(output, OUTPUT_IMAGE_FORMATS[extension], optimize=True, quality=85)
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise FileOperationError("No se pudo convertir la imagen.") from exc
     return output
 
@@ -85,7 +92,7 @@ def compress_images_zip(source_dir: Path, output_dir: Path, name: str) -> Path:
                     image.convert("RGB").save(target, optimize=True, quality=50)
                 else:
                     image.save(target, optimize=True, quality=50)
-        except (UnidentifiedImageError, OSError) as exc:
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
             raise FileOperationError(f"No se pudo procesar {relative.name}.") from exc
     archive = output_dir / f"{result_dir.name}.zip"
     shutil.make_archive(str(archive.with_suffix("")), "zip", result_dir)
@@ -102,25 +109,41 @@ def compress_folder_to_pdf(source_dir: Path, output_dir: Path, name: str) -> Pat
         try:
             with Image.open(source) as image:
                 image.convert("RGB").save(optimized / f"{index:04d}.jpg", "JPEG", optimize=True, quality=50)
-        except (UnidentifiedImageError, OSError) as exc:
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
             raise FileOperationError(f"No se pudo procesar {source.name}.") from exc
     return images_to_pdf(optimized, output_dir, name)
 
 
-def word_to_pdf(source: Path, output_dir: Path, name: str) -> Path:
+def _converter_command(source: Path, output: Path) -> list[str]:
+    """LibreOffice si está instalado; si no, Microsoft Word a través de docx2pdf (Windows/macOS)."""
+    office = shutil.which("soffice") or shutil.which("libreoffice")
+    if office:
+        return [office, "--headless", "--convert-to", "pdf", "--outdir", str(output.parent), str(source)]
+    code = "import sys; from docx2pdf import convert; convert(sys.argv[1], sys.argv[2])"
+    return [sys.executable, "-c", code, str(source), str(output)]
+
+
+def word_to_pdf(source: Path, output_dir: Path, name: str, timeout: int = 120) -> Path:
     if source.suffix.lower() != ".docx":
         raise FileOperationError("Solo se aceptan documentos .docx.")
+    if not zipfile.is_zipfile(source):  # un .docx real es un ZIP; se rechaza lo demás antes de abrirlo en Word
+        raise FileOperationError("El archivo no es un documento .docx válido.")
     output = output_dir / f"{_safe_name(name)}.pdf"
-    # docx2pdf requiere Microsoft Word en Windows/macOS; LibreOffice funciona como alternativa.
+    # El conversor corre en un proceso aparte: así el tiempo límite lo detiene de verdad.
     try:
-        from docx2pdf import convert
-
-        convert(str(source), str(output))
-    except (ImportError, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        subprocess.run(
+            _converter_command(source, output), check=True, capture_output=True, timeout=timeout, cwd=output_dir
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FileOperationError("La conversión del documento tardó demasiado y se canceló.") from exc
+    except (OSError, subprocess.CalledProcessError) as exc:
         logger.warning("Falló la conversión de Word a PDF: %s", exc)
         raise FileOperationError(
             "No se pudo convertir el documento. En Windows instala Microsoft Word; en Linux instala LibreOffice."
         ) from exc
+    produced = output_dir / f"{source.stem}.pdf"  # LibreOffice nombra el PDF como el original
+    if not output.exists() and produced.exists():
+        produced.replace(output)
     if not output.exists():
         raise FileOperationError("No se generó el PDF. Verifica que haya un conversor de Word instalado.")
     return output
