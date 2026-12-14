@@ -20,9 +20,11 @@ files = [
     "app/main.py",
     "app/core/config.py",
     "app/core/workspace.py",
-    "app/schemas/files.py",
-    "app/routes/files.py",
-    "app/services/file_operations.py",
+    "app/core/errors.py",
+    "app/core/health.py",
+    "app/archivos/schemas.py",
+    "app/archivos/router.py",
+    "app/archivos/service.py",
 ]
 
 [[tool.mypy.overrides]]
@@ -39,6 +41,6 @@ branch = true
 source = ["app"]
 
 [tool.coverage.report]
-fail_under = 65
+fail_under = 80
 show_missing = true
 skip_covered = true

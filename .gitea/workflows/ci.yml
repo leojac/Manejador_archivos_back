@@ -1,22 +1,65 @@
+# Plantilla de CI para back (FastAPI). Se copia tal cual a .github/workflows/ci.yml
+# (y a .gitea/workflows/ci.yml si el repositorio vive en Gitea). No lleva nada propio del
+# proyecto: el nombre de la imagen sale del repositorio y verify es el mismo que en local.
 name: CI
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # La misma versión que la imagen (python:3.13-slim).
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: '3.13'
           cache: pip
           cache-dependency-path: requirements-dev.txt
+
+      # npm solo lanza scripts/verify.py; no hay dependencias de Node.
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: '22'
+
       - run: python -m pip install -r requirements-dev.txt
-      # Es el mismo comando que se corre en local: si pasa allá, pasa aquí.
+
+      # Es exactamente el mismo comando que se corre en local (incluye pip-audit y cobertura).
       - run: npm run verify
+
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Normalizar nombre de imagen
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Construir imagen (sin publicar)
+        run: docker build -t "$IMAGE:${{ github.sha }}" .
+
+      # Puerto libre del runner: no depende de APP_PORT.
+      - name: Probar /health
+        run: |
+          docker run -d --name app -p 8000:8000 "$IMAGE:${{ github.sha }}"
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8000/health > /dev/null && exit 0
+            sleep 1
+          done
+          docker logs app
+          exit 1
+
+      - name: Publicar imagen versionada (solo main en GitHub)
+        if: github.ref == 'refs/heads/main' && github.server_url == 'https://github.com'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ github.sha }}"

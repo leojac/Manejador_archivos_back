@@ -1,0 +1,18 @@
+services:
+  api:
+    build:
+      context: .
+      args:
+        INSTALL_LIBREOFFICE: ${INSTALL_LIBREOFFICE:-false}
+    image: manejador-archivos-back:local
+    ports:
+      - '${APP_PORT:-8000}:8000'
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_CORS_ORIGINS: ${APP_CORS_ORIGINS:-http://localhost:5174,http://127.0.0.1:5174,http://localhost:8084,http://127.0.0.1:8084}
+      APP_MAX_UPLOAD_MB: ${APP_MAX_UPLOAD_MB:-100}
+      APP_MAX_ZIP_ENTRIES: ${APP_MAX_ZIP_ENTRIES:-10000}
+      APP_MAX_ZIP_UNCOMPRESSED_MB: ${APP_MAX_ZIP_UNCOMPRESSED_MB:-500}
+      APP_OPERATION_TIMEOUT_SECONDS: ${APP_OPERATION_TIMEOUT_SECONDS:-120}
+      APP_MAX_CONCURRENT_OPERATIONS: ${APP_MAX_CONCURRENT_OPERATIONS:-2}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
