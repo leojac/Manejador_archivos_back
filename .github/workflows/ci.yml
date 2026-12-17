@@ -10,13 +10,22 @@ on:
 
 permissions:
   contents: read
-  packages: write
+
+# Un push nuevo cancela la corrida anterior del mismo PR; main y develop no se cancelan.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      docker: ${{ steps.docker.outputs.existe }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # La misma versión que la imagen (python:3.13-slim).
       - uses: actions/setup-python@v5
@@ -30,27 +39,60 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Validar Conventional Commits (solo PR)
+        if: github.event_name == 'pull_request'
+        run: python scripts/check_commits.py "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+
       - run: python -m pip install -r requirements-dev.txt
 
       # Es exactamente el mismo comando que se corre en local (incluye pip-audit y cobertura).
       - run: npm run verify
 
+      - name: Detectar Dockerfile
+        id: docker
+        run: if [ -f Dockerfile ]; then echo "existe=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Reporte HTML descargable, también cuando verify falla. Gitea no admite esta versión.
+      - name: Guardar reporte de cobertura
+        if: always() && github.server_url == 'https://github.com'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 7
+
   image:
     needs: verify
+    if: needs.verify.outputs.docker == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
       - name: Normalizar nombre de imagen
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
+      - uses: docker/setup-buildx-action@v4
+
+      # Caché de capas solo en GitHub.
       - name: Construir imagen (sin publicar)
-        run: docker build -t "$IMAGE:${{ github.sha }}" .
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
       # Puerto libre del runner: no depende de APP_PORT.
       - name: Probar /health
         run: |
-          docker run -d --name app -p 8000:8000 "$IMAGE:${{ github.sha }}"
+          # Llave desechable, solo para esta prueba.
+          docker run -d --name app -p 8000:8000 -e APP_SECRET_KEY="$(openssl rand -hex 32)" "$IMAGE:${{ github.sha }}"
           for i in $(seq 1 20); do
             curl -fsS http://127.0.0.1:8000/health > /dev/null && exit 0
             sleep 1

@@ -9,6 +9,8 @@ from app.archivos.router import router as files_router
 from app.core.config import get_settings
 from app.core.errors import REQUEST_ID_HEADER, register_error_handling
 from app.core.health import router as health_router
+from app.core.limits import register_body_limit
+from app.core.logs import register_request_logging
 
 
 def create_app() -> FastAPI:
@@ -23,7 +25,11 @@ def create_app() -> FastAPI:
         redoc_url=None if settings.is_production else "/redoc",
         openapi_url=None if settings.is_production else "/openapi.json",
     )
-    register_error_handling(application)  # antes de CORS: así los 500 también llevan sus cabeceras
+    # El orden importa: lo último que se agrega es lo más externo. CORS va al final para que
+    # también los errores lleven sus cabeceras.
+    register_body_limit(application)
+    register_error_handling(application)
+    register_request_logging(application)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),

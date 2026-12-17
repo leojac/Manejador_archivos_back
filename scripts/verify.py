@@ -4,7 +4,8 @@ Uso:
     npm run verify    # todo, incluido pytest con cobertura (antes de abrir un PR / en pre-push)
     npm run check     # rápido, sin pytest (pre-commit)
 
-Cada paso corre aunque otro falle, para ver todos los errores de una sola vez.
+Si el entorno está incompleto se detiene ahí; si no, cada paso corre aunque otro falle,
+para ver todos los errores de una sola vez.
 Sale con código 1 si algo falló.
 """
 
@@ -12,7 +13,7 @@ import argparse
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass, field
-import importlib.util
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import re
 import subprocess
@@ -24,9 +25,26 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 CONFIG_MODULE = APP / "core" / "config.py"
 PY_DIRS = ["app", "tests", "scripts"]
-REQUIRED_TOOLS = {"ruff": "ruff", "mypy": "mypy", "pytest": "pytest", "pytest_cov": "pytest-cov", "httpx2": "httpx2", "pip_audit": "pip-audit"}
-REQUIRED_FILES = ["README.md", ".env.example", ".gitignore", "pyproject.toml", "requirements.txt", "requirements-dev.txt", "Dockerfile", ".dockerignore", "docker-compose.prod.yml"]
-FORBIDDEN_TRACKED = [r"(^|/)\.env$", r"(^|/)\.env\.(?!example$)", r"(^|/)\.venv/", r"\.(pem|key|p12|pfx)$", r"__pycache__/"]
+REQUIRED_FILES = [
+    "README.md",
+    ".env.example",
+    ".gitignore",
+    "pyproject.toml",
+    "requirements.in",
+    "requirements.txt",
+    "requirements-dev.in",
+    "requirements-dev.txt",
+    "Dockerfile",
+    ".dockerignore",
+    "docker-compose.prod.yml",
+]
+FORBIDDEN_TRACKED = [
+    r"(^|/)\.env$",
+    r"(^|/)\.env\.(?!example$)",
+    r"(^|/)\.venv/",
+    r"\.(pem|key|p12|pfx)$",
+    r"__pycache__/",
+]
 
 
 @dataclass
@@ -63,6 +81,28 @@ def run_command(args: list[str]) -> list[str]:
     return []
 
 
+def check_installed_packages() -> list[str]:
+    """Las dependencias directas (.in) deben estar instaladas en la versión del candado (.txt)."""
+    lock = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
+    problems: list[str] = []
+    for name in ("requirements.in", "requirements-dev.in"):
+        for package in re.findall(r"^([A-Za-z0-9][\w.-]*)", (ROOT / name).read_text(encoding="utf-8"), re.M):
+            locked = re.findall(rf"^{re.escape(package)}(?:\[[^\]]*\])?==([^\s;]+)", lock, re.M | re.I)
+            try:
+                installed = version(package)
+            except PackageNotFoundError:
+                problems.append(f"Falta el paquete {package}.")
+                continue
+            if locked and installed not in locked:
+                problems.append(f"{package} está en {installed} y el proyecto usa {' o '.join(locked)}.")
+    if problems:
+        problems.append(
+            "`npm install` no instala los paquetes de Python. Ejecuta: "
+            f'"{sys.executable}" -m pip install -r requirements-dev.txt'
+        )
+    return problems
+
+
 def check_environment() -> list[str]:
     problems: list[str] = []
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -70,9 +110,7 @@ def check_environment() -> list[str]:
     match = re.search(r">=\s*(\d+)\.(\d+)", required)
     if match and sys.version_info[:2] < (int(match[1]), int(match[2])):
         problems.append(f"Se requiere Python {required}; esta es {sys.version_info.major}.{sys.version_info.minor}.")
-    missing = [package for module, package in REQUIRED_TOOLS.items() if importlib.util.find_spec(module) is None]
-    if missing:
-        problems.append(f"Faltan paquetes: {', '.join(missing)}. Ejecuta `pip install -r requirements-dev.txt`.")
+    problems += check_installed_packages()
     return problems
 
 
@@ -86,6 +124,10 @@ def check_compile() -> list[str]:
 
 def check_ruff() -> list[str]:
     return run_command(["-m", "ruff", "check", *PY_DIRS])
+
+
+def check_format() -> list[str]:
+    return run_command(["-m", "ruff", "format", "--check", *PY_DIRS])
 
 
 def app_modules() -> set[str]:
@@ -115,7 +157,10 @@ def check_mypy() -> list[str]:
 
 def check_env_example() -> list[str]:
     """Toda variable APP_* que lee la configuración debe estar documentada en .env.example."""
-    used = set(re.findall(r"\"(APP_[A-Z0-9_]+)\"", CONFIG_MODULE.read_text(encoding="utf-8")))
+    sys.path.insert(0, str(ROOT))
+    from app.core.config import Settings
+
+    used = {f"APP_{name.upper()}" for name in Settings.model_fields}
     documented = set(re.findall(r"^#?\s*(APP_[A-Z0-9_]+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M))
     problems = [f"{name} se lee en config.py pero no está en .env.example." for name in sorted(used - documented)]
     problems += [f"{name} está en .env.example pero config.py no la lee." for name in sorted(documented - used)]
@@ -194,9 +239,13 @@ def main() -> int:
 
     runner = Runner()
     runner.step("Entorno y herramientas", check_environment)
+    if not runner.results[0].ok:
+        print("\nCorrige el entorno primero: sin él, los demás pasos darían errores engañosos.")
+        return 1
     runner.step("Archivos obligatorios", check_required_files)
     runner.step("Compilación", check_compile)
     runner.step("ruff", check_ruff)
+    runner.step("Formato (ruff format)", check_format)
     runner.step("Lista de módulos de mypy", check_mypy_file_list)
     runner.step("mypy", check_mypy)
     runner.step("Variables de entorno (.env.example)", check_env_example)
@@ -211,7 +260,9 @@ def main() -> int:
         print(f"  {'OK   ' if result.ok else 'FALLO'}  {result.name:<42} {result.seconds:5.1f}s  {result.detail}")
     failed = [result for result in runner.results if not result.ok]
     if failed:
-        print(f"\n{len(failed)} paso(s) fallaron. Corrige y vuelve a correr `npm run {'check' if args.quick else 'verify'}`.")
+        print(
+            f"\n{len(failed)} paso(s) fallaron. Corrige y vuelve a correr `npm run {'check' if args.quick else 'verify'}`."
+        )
         return 1
     print("\nTodo en orden: lo que pasa aquí pasa en la CI.")
     return 0

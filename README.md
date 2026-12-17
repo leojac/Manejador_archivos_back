@@ -4,25 +4,43 @@ Backend HTTP con FastAPI que expone las operaciones de imagen, PDF y Word que an
 
 ## Iniciar
 
-Requisitos: Python 3.13 o superior y Node.js/npm. Desde PowerShell, en la carpeta del proyecto:
+Requisitos: Python 3.13 o superior y Node.js/npm. Desde PowerShell, en la carpeta del proyecto.
+
+La primera vez:
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 python -m pip install -r requirements-dev.txt
-Copy-Item .env.example .env   # opcional: ajusta límites y orígenes CORS
-npm install                   # instala los hooks de git (script prepare)
-npm run dev                   # o: uvicorn app.main:app --reload
+if (!(Test-Path .env)) { Copy-Item .env.example .env }   # no sobrescribe tu .env
+npm install                                              # instala los hooks de git
+npm run dev
 ```
+
+Las siguientes veces:
+
+```powershell
+npm run dev
+```
+
+Antes de subir cambios:
+
+```powershell
+npm run verify
+```
+
+Si PowerShell bloquea la activación, ejecuta `Set-ExecutionPolicy -Scope Process RemoteSigned` y vuelve a intentar.
 
 La documentación interactiva (desactivada con `APP_ENV=production`) queda en [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). La API responde en el puerto 8000 por defecto; puedes comprobar que inició con:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health
-# Respuesta esperada: @{status=ok}
+# Respuesta esperada: una columna "status" con el valor "ok"
 ```
 
-Para detener el servidor, presiona `Ctrl+C` en la terminal donde ejecutaste `npm run dev`.
+Después de traer cambios en `requirements*.txt`, repite `.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`: `npm install` no instala los paquetes de Python.
+
+`GET /ready` indica además si puede escribir temporales. Para detener el servidor, presiona `Ctrl+C` en la terminal donde ejecutaste `npm run dev`.
 
 ## Probar una operación
 
@@ -43,7 +61,7 @@ Las pruebas automatizadas se ejecutan con `npm run test`; para ver cobertura usa
 ## Docker
 
 ```powershell
-Copy-Item .env.example .env        # opcional: APP_PORT, APP_CORS_ORIGINS, INSTALL_LIBREOFFICE…
+if (!(Test-Path .env)) { Copy-Item .env.example .env }   # opcional: APP_PORT, APP_CORS_ORIGINS, INSTALL_LIBREOFFICE…
 docker compose -f docker-compose.prod.yml up --build
 Invoke-RestMethod http://127.0.0.1:8000/health
 ```
@@ -59,11 +77,21 @@ La API queda en el puerto `APP_PORT` del host (8000 por defecto; dentro del cont
 - `POST /api/v1/files/folder-to-pdf`: ZIP con imágenes, responde PDF optimizado.
 - `POST /api/v1/files/word-to-pdf`: documento DOCX, responde PDF.
 
-Los archivos se suben por multipart/form-data y los resultados se descargan en la respuesta. Todo error (incluidos 404, 422 y 500) responde `{"detail": "texto", "request_id": "..."}`; el mismo `request_id` va en la cabecera `X-Request-ID` y en los logs, y sirve para dar soporte. Errores: `413` si el archivo supera el límite, `422` si el archivo o los parámetros no son válidos y `504` si la operación excede el tiempo permitido. Para convertir Word a PDF, `docx2pdf` necesita Microsoft Word en Windows/macOS; en Linux se requiere LibreOffice instalado. La conversión corre en un proceso aparte con el mismo tiempo límite de las demás operaciones (`APP_OPERATION_TIMEOUT_SECONDS`).
+Los archivos se suben por multipart/form-data y los resultados se descargan en la respuesta. Todo error (incluidos 404, 422 y 500) responde `{"detail": "texto", "request_id": "..."}`; el mismo `request_id` va en la cabecera `X-Request-ID` y en los logs, y sirve para dar soporte. Errores: `411` si la petición no declara su tamaño, `413` si el archivo supera el límite, `422` si el archivo o los parámetros no son válidos y `504` si la operación excede el tiempo permitido. Para convertir Word a PDF, `docx2pdf` necesita Microsoft Word en Windows/macOS; en Linux se requiere LibreOffice instalado. La conversión corre en un proceso aparte con el mismo tiempo límite de las demás operaciones (`APP_OPERATION_TIMEOUT_SECONDS`).
 
 ## Configuración
 
-Todas las variables son opcionales y se documentan en [.env.example](.env.example): `APP_ENV`, `APP_CORS_ORIGINS`, `APP_MAX_UPLOAD_MB`, `APP_MAX_ZIP_ENTRIES`, `APP_MAX_ZIP_UNCOMPRESSED_MB`, `APP_OPERATION_TIMEOUT_SECONDS`, `APP_MAX_CONCURRENT_OPERATIONS`, `APP_LOG_LEVEL`, `APP_HOST` y `APP_PORT` (más `INSTALL_LIBREOFFICE`, solo para construir la imagen de Docker). En producción (`APP_ENV=production`) se rechaza CORS con `*`.
+Todas las variables son opcionales y se documentan en [.env.example](.env.example): `APP_ENV`, `APP_CORS_ORIGINS`, `APP_MAX_UPLOAD_MB`, `APP_MAX_ZIP_ENTRIES`, `APP_MAX_ZIP_UNCOMPRESSED_MB`, `APP_OPERATION_TIMEOUT_SECONDS`, `APP_MAX_CONCURRENT_OPERATIONS`, `APP_LOG_LEVEL`, `APP_HOST` y `APP_PORT` (más `INSTALL_LIBREOFFICE`, solo para construir la imagen de Docker). Se leen del entorno y de `.env` con `pydantic-settings`; un valor inválido impide arrancar. En producción (`APP_ENV=production`) se rechaza CORS con `*`.
+
+## Dependencias
+
+Se editan `requirements.in` y `requirements-dev.in`, y se regeneran los candados (versiones exactas con hashes):
+
+```powershell
+pip install uv
+uv pip compile requirements.in --universal --generate-hashes --python-version 3.13 -o requirements.txt
+uv pip compile requirements-dev.in --universal --generate-hashes --python-version 3.13 -o requirements-dev.txt
+```
 
 ## Verificar antes de subir
 
@@ -72,10 +100,10 @@ npm run check    # rápido: compilación, ruff, mypy y reglas del estándar (pre
 npm run verify   # completo: lo anterior + pytest con cobertura mínima de 80 % (pre-push y CI)
 ```
 
-`npm run verify` reproduce lo que corre la CI, así que no hace falta subir para ver los errores. Ejecuta todos los pasos aunque alguno falle y termina con un resumen. Comprueba:
+`npm run verify` reproduce lo que corre la CI, así que no hace falta subir para ver los errores. Primero revisa que el entorno tenga los paquetes en la versión del candado y, si no, se detiene; después ejecuta todos los pasos aunque alguno falle y termina con un resumen. Comprueba:
 
 - herramientas instaladas y archivos obligatorios;
-- compilación y `ruff`;
+- compilación, `ruff` y su formato;
 - que todo módulo de `app/` esté en la lista de `mypy` (y que ninguna entrada apunte a un archivo borrado) y `mypy`;
 - que cada variable `APP_*` que lee `app/core/config.py` esté en `.env.example`;
 - reglas del estándar: sin `print`, sin `os.environ`/`os.getenv` fuera de `config.py`, sin `shell=True` ni `except` mudos;
@@ -90,7 +118,7 @@ Comandos sueltos: `npm run lint`, `npm run typecheck`, `npm run test`, `npm run 
 ```text
 app/main.py          App, CORS y routers.
 app/archivos/        Función del producto: router.py (HTTP), schemas.py y service.py (imagen, PDF y Word).
-app/core/            Configuración (config.py), errores (errors.py), /health y directorio temporal por petición (workspace.py).
+app/core/            Configuración (config.py), errores (errors.py), /health y /ready (health.py), logs JSON (logs.py), límite de subida (limits.py) y directorio temporal por petición (workspace.py).
 tests/               Espejo de app/: archivos y core.
 scripts/             verify.py (verificación) y py.mjs (lanzador con .venv).
 docs/                Estándar de backend.

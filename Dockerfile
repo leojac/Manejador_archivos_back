@@ -10,7 +10,7 @@ WORKDIR /app
 # Solo dependencias de ejecución: las de prueba y lint no entran en la imagen.
 FROM base AS deps
 COPY requirements.txt ./
-RUN python -m venv /venv && /venv/bin/pip install -r requirements.txt
+RUN python -m venv /venv && /venv/bin/pip install --require-hashes -r requirements.txt
 
 FROM base AS production
 # Word a PDF en Linux necesita LibreOffice (~500 MB). Apagado por defecto.
@@ -30,4 +30,4 @@ USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

@@ -1,6 +1,6 @@
 # Estándares de backend
 
-Guía para construir, probar y entregar cualquier backend del equipo en FastAPI (con MongoDB cuando el proyecto lo use). Es la primera guía de backend, a la par de las de React y Astro. Si una regla de aquí choca con el código, manda el código: se corrige la guía.
+Guía para construir, probar y entregar cualquier backend del equipo en FastAPI (con MongoDB cuando el proyecto lo use). Es la primera guía de backend, a la par de las de React y Astro. Si una regla de aquí choca con el código, manda el código: se corrige la guía. Esta guía detalla el estándar común de backend (repositorio de estándares, `ESTANDAR_BACKEND.md`); si se contradicen, manda el común.
 
 ## Índice
 
@@ -53,6 +53,7 @@ Los hooks se instalan solos con `npm install` (script `prepare`, que apunta git 
 
 | Momento | Qué corre |
 | --- | --- |
+| Commit-msg | Valida Conventional Commits con `scripts/check_commits.py`, igual que la CI |
 | Pre-commit | Valida el prefijo de la rama y corre `npm run check` |
 | Pre-push | Corre `npm run verify` |
 | CI de GitHub | `.github/workflows/ci.yml` corre `npm run verify` en Linux al subir a `main` y en cada pull request dirigido a `main` |
@@ -75,9 +76,10 @@ La CI **no** debe ser donde se descubren los errores. Todo proyecto trae `script
 | Paso | Qué comprueba |
 | --- | --- |
 | Entorno | Versión de Python y herramientas instaladas (ruff, mypy, pytest, pytest-cov, httpx2) |
-| Archivos obligatorios | `README.md`, `.env.example`, `.gitignore`, `pyproject.toml`, `requirements*.txt` |
+| Archivos obligatorios | `README.md`, `.env.example`, `.gitignore`, `pyproject.toml`, `requirements*.in` y `requirements*.txt` |
 | Compilación | `compileall` sobre `app`, `tests` y `scripts` |
 | ruff | Errores reales (sintaxis, imports sin usar, nombres indefinidos) |
+| Formato | `ruff format --check` |
 | Lista de mypy | Todo módulo de `app/` está en `[tool.mypy].files`; ninguna entrada apunta a un archivo borrado |
 | mypy | Tipado de los módulos de la lista |
 | `.env.example` | Cada variable `APP_*` que lee `core/config.py` está documentada, y al revés |
@@ -160,7 +162,7 @@ docs/                Guías del proyecto, enlazadas desde docs/README.md.
 
 ### Archivos subidos y devueltos
 
-- **Subidas con tope:** se leen por bloques y se corta con `413` al pasar el límite configurado.
+- **Subidas con tope:** se rechazan por `Content-Length` antes de recibir el cuerpo (`core/limits.py`), se leen por bloques y se corta con `413` al pasar el límite configurado.
 - **Tipo permitido:** se valida por extensión contra una lista cerrada y, si el servicio abre el archivo, un archivo corrupto se traduce a `422`, no a `500`.
 - **Nombre de salida:** nunca se usa tal cual; se reduce a `Path(nombre).name` y se rechaza vacío o con `..`.
 - **ZIP:** se extrae solo tras validar cada ruta (`is_relative_to`, sin `..` ni rutas absolutas) y con límites de número de archivos y tamaño descomprimido. Un ZIP inválido es `422`.
@@ -176,7 +178,8 @@ docs/                Guías del proyecto, enlazadas desde docs/README.md.
 
 - `register_error_handling` (`core/errors.py`) registra la excepción una sola vez en el servidor (`logger.exception`), responde `500` con un mensaje genérico, sin detalles internos, y asigna a cada petición un `request_id` que va en la respuesta, en `X-Request-ID` y en el log. Se llama **antes** de agregar `CORSMiddleware`.
 - Los errores esperados del servicio son una excepción propia (`FileOperationError`) que la ruta traduce a un código HTTP; el servicio no importa `HTTPException`.
-- Existe `/health` sin autenticación ni dependencias pesadas.
+- Existen `/health` (el proceso vive) y `/ready` (puede atender: base y almacenamiento), sin autenticación.
+- Cada petición deja una línea JSON con `request_id`, método, ruta, estado y duración (`core/logs.py`); sin consulta, cuerpo ni datos personales.
 - Los logs usan `logging` con nivel configurable; nunca `print` (lo comprueba `verify`).
 
 ## 7. MongoDB
@@ -204,7 +207,7 @@ Aplica solo a proyectos que persisten en Mongo; un servicio sin base de datos no
 - **Contraseñas:** hash con algoritmo adaptativo; un hash corrupto se rechaza de forma segura. Correos e identificadores de acceso se normalizan (minúsculas, sin espacios) para evitar duplicados.
 - **CORS:** lista explícita de orígenes y de métodos desde configuración. Nunca `*` en producción; la configuración se niega a arrancar así.
 - **Arranque en producción:** se rechazan secretos cortos, algoritmos JWT no permitidos y CORS global.
-- **Dependencias:** versiones acotadas en `requirements.txt` (`fastapi>=0.115,<1.0`) y revisión periódica de avisos de seguridad.
+- **Dependencias:** los rangos se editan en `requirements.in` y `requirements-dev.in`; `uv pip compile` genera los `requirements*.txt` con versiones exactas y hashes, que no se editan a mano. `pip-audit` corre en `verify`.
 
 ## 9. Pruebas y cobertura
 
