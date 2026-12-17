@@ -145,7 +145,9 @@ def test_word_to_pdf_rechaza_otra_extension(tmp_path):
 def _fake_converter(monkeypatch, script: str) -> None:
     """Sustituye el conversor real por un programa pequeño de Python que recibe (origen, destino)."""
     monkeypatch.setattr(
-        operations, "_converter_command", lambda source, output: [sys.executable, "-c", script, str(source), str(output)]
+        operations,
+        "_converter_command",
+        lambda source, output: [sys.executable, "-c", script, str(source), str(output)],
     )
 
 
@@ -161,7 +163,9 @@ def test_word_to_pdf_usa_el_conversor_instalado(tmp_path, monkeypatch):
 
 
 def test_word_to_pdf_renombra_el_pdf_que_deja_libreoffice(tmp_path, monkeypatch):
-    _fake_converter(monkeypatch, "import sys, pathlib; p = pathlib.Path(sys.argv[1]); p.with_suffix('.pdf').write_bytes(b'%PDF')")
+    _fake_converter(
+        monkeypatch, "import sys, pathlib; p = pathlib.Path(sys.argv[1]); p.with_suffix('.pdf').write_bytes(b'%PDF')"
+    )
     source = tmp_path / "doc.docx"
     _write_docx(source)
 
@@ -270,7 +274,6 @@ def test_extract_zip_safely_rechaza_un_archivo_que_no_es_zip(tmp_path):
 
     with pytest.raises(operations.FileOperationError, match="ZIP válido"):
         operations.extract_zip_safely(archive, destination)
-
 
 
 def _transparent_png(path):

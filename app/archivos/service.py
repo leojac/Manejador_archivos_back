@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+import zlib
 
 from PIL import Image, UnidentifiedImageError
 import img2pdf
@@ -14,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 OUTPUT_IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP", ".ico": "ICO"}
+# El tipo real lo decide el contenido: Pillow solo intenta abrir estos formatos.
+INPUT_IMAGE_FORMATS = ("JPEG", "PNG", "BMP", "TIFF", "WEBP")
 TRANSPARENT_FORMATS = {".png", ".webp", ".ico"}
 
 
@@ -39,7 +42,7 @@ def _has_transparency(image: Image.Image) -> bool:
 def compress_image(source: Path, output_dir: Path, name: str) -> Path:
     output = output_dir / f"{_safe_name(name)}.jpg"
     try:
-        with Image.open(source) as image:
+        with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
             image.convert("RGB").save(output, "JPEG", optimize=True, quality=50)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise FileOperationError("El archivo no es una imagen válida.") from exc
@@ -52,7 +55,7 @@ def convert_image(source: Path, output_dir: Path, name: str, extension: str) -> 
         raise FileOperationError("Formato no permitido. Usa .ico, .png, .jpg, .jpeg o .webp.")
     output = output_dir / f"{_safe_name(name)}{extension}"
     try:
-        with Image.open(source) as image:
+        with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
             keep_alpha = extension == ".ico" or (extension in TRANSPARENT_FORMATS and _has_transparency(image))
             converted = image.convert("RGBA" if keep_alpha else "RGB")
             if extension == ".ico":
@@ -87,7 +90,7 @@ def compress_images_zip(source_dir: Path, output_dir: Path, name: str) -> Path:
         target = result_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with Image.open(source) as image:
+            with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
                 if target.suffix.lower() in {".jpg", ".jpeg"}:
                     image.convert("RGB").save(target, optimize=True, quality=50)
                 else:
@@ -107,7 +110,7 @@ def compress_folder_to_pdf(source_dir: Path, output_dir: Path, name: str) -> Pat
     optimized.mkdir()
     for index, source in enumerate(images, start=1):
         try:
-            with Image.open(source) as image:
+            with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
                 image.convert("RGB").save(optimized / f"{index:04d}.jpg", "JPEG", optimize=True, quality=50)
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
             raise FileOperationError(f"No se pudo procesar {source.name}.") from exc
@@ -161,11 +164,14 @@ def extract_zip_safely(
             items = zipped.infolist()
             if len(items) > max_entries or sum(item.file_size for item in items) > max_uncompressed_bytes:
                 raise FileOperationError("El ZIP excede los límites de extracción permitidos.")
+            if any(item.flag_bits & 0x1 for item in items):
+                raise FileOperationError("El ZIP tiene contraseña. Quítasela y vuelve a subirlo.")
             base = destination.resolve()
             for member in items:
                 target = (destination / member.filename).resolve()
                 if not target.is_relative_to(base):
                     raise FileOperationError("El ZIP contiene una ruta no permitida.")
             zipped.extractall(destination)
-    except zipfile.BadZipFile as exc:
+    # NotImplementedError: método de compresión que Python no conoce.
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
         raise FileOperationError("El archivo no es un ZIP válido.") from exc

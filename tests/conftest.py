@@ -8,13 +8,14 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.main import create_app
 
 
 @pytest.fixture(autouse=True)
-def clean_settings_cache() -> Iterator[None]:
-    """La configuración se cachea: se reinicia antes y después de cada prueba."""
+def clean_settings_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """La configuración se cachea: se reinicia en cada prueba, sin leer el .env de quien la corre."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

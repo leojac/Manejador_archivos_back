@@ -88,9 +88,7 @@ def test_endpoints_zip_a_pdf_devuelven_un_pdf(client, zip_with_images, endpoint)
 
 
 def test_compress_folder_devuelve_un_zip(client, zip_with_images):
-    response = client.post(
-        f"{API}/compress-folder", files={"file": ("fotos.zip", zip_with_images, "application/zip")}
-    )
+    response = client.post(f"{API}/compress-folder", files={"file": ("fotos.zip", zip_with_images, "application/zip")})
 
     assert response.status_code == 200
     assert response.content[:2] == b"PK"
@@ -122,7 +120,9 @@ def test_word_to_pdf_devuelve_el_pdf_generado(client, monkeypatch):
     monkeypatch.setattr(files_routes.operations, "word_to_pdf", fake_word_to_pdf)
 
     response = client.post(
-        f"{API}/word-to-pdf", files={"file": ("informe.docx", b"x", "application/octet-stream")}, data={"name": "informe"}
+        f"{API}/word-to-pdf",
+        files={"file": ("informe.docx", b"x", "application/octet-stream")},
+        data={"name": "informe"},
     )
 
     assert response.status_code == 200

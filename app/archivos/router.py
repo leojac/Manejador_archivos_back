@@ -60,7 +60,11 @@ async def _save_upload(upload: UploadFile, target: Path, allowed: set[str]) -> N
 
 def _response(result: Path, workspace: Workspace, background: BackgroundTasks) -> FileResponse:
     workspace.defer_cleanup(background)
-    return FileResponse(result, filename=result.name)
+    return FileResponse(
+        result,
+        filename=result.name,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+    )
 
 
 async def _run(operation: Callable[..., T], *args: Any, **kwargs: Any) -> T:

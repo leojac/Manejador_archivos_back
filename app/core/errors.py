@@ -24,7 +24,9 @@ _DEFAULT_DETAILS = {
 }
 
 
-def _error(request: Request, status: int, detail: str, headers: Mapping[str, str] | None = None) -> JSONResponse:
+def error_response(
+    request: Request, status: int, detail: str, headers: Mapping[str, str] | None = None
+) -> JSONResponse:
     body = {"detail": detail, "request_id": request.state.request_id}
     return JSONResponse(body, status_code=status, headers=headers)
 
@@ -39,18 +41,20 @@ def register_error_handling(app: FastAPI) -> None:
             response: Response = await call_next(request)
         except Exception:
             # El error original se registra una vez, aquí; el cliente solo recibe texto fijo.
-            logger.exception("Error no controlado %s %s [%s]", request.method, request.url.path, request.state.request_id)
-            response = _error(request, 500, "Error interno del servidor.")
+            logger.exception(
+                "Error no controlado %s %s [%s]", request.method, request.url.path, request.state.request_id
+            )
+            response = error_response(request, 500, "Error interno del servidor.")
         response.headers[REQUEST_ID_HEADER] = request.state.request_id
         return response
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         detail = _DEFAULT_DETAILS.get(str(exc.detail), str(exc.detail))
-        return _error(request, exc.status_code, detail, exc.headers)
+        return error_response(request, exc.status_code, detail, exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         # Solo nombres de campo: nunca se devuelve el valor que mandó el usuario.
         fields = sorted({".".join(str(part) for part in error["loc"][1:]) or "cuerpo" for error in exc.errors()})
-        return _error(request, 422, f"Revisa estos datos: {', '.join(fields)}.")
+        return error_response(request, 422, f"Revisa estos datos: {', '.join(fields)}.")
