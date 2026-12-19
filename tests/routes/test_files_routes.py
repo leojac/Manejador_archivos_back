@@ -17,14 +17,14 @@ def test_health_responde_ok(client):
     assert response.json() == {"status": "ok"}
 
 
-def test_compress_image_devuelve_un_jpg(client, png_bytes):
+def test_compress_image_conserva_el_formato_png(client, png_bytes):
     response = client.post(
         f"{API}/compress-image", files={"file": ("foto.png", png_bytes, "image/png")}, data={"name": "chica"}
     )
 
     assert response.status_code == 200
-    assert response.headers["content-type"] == "image/jpeg"
-    assert "chica.jpg" in response.headers["content-disposition"]
+    assert response.headers["content-type"] == "image/png"
+    assert "chica.png" in response.headers["content-disposition"]
 
 
 def test_compress_image_rechaza_una_extension_no_permitida(client):

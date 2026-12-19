@@ -70,12 +70,15 @@ La API queda en el puerto `APP_PORT` del host (8000 por defecto; dentro del cont
 
 ## Operaciones
 
-- `POST /api/v1/files/compress-image`: una imagen, responde JPG.
+- `POST /api/v1/files/compress-image`: una imagen y `max_side` opcional (16–10000 px); responde la imagen optimizada en su mismo formato (JPG, PNG o WebP; BMP y TIFF pasan a JPG). Si optimizarla no reduce el peso, devuelve el original.
 - `POST /api/v1/files/convert-image`: una imagen y extensión `.ico`, `.png`, `.jpg`, `.jpeg` o `.webp` (PNG y WebP conservan la transparencia).
-- `POST /api/v1/files/images-to-pdf`: archivo ZIP con imágenes, responde PDF.
-- `POST /api/v1/files/compress-folder`: ZIP con imágenes, responde ZIP con imágenes optimizadas.
-- `POST /api/v1/files/folder-to-pdf`: ZIP con imágenes, responde PDF optimizado.
+- `POST /api/v1/files/images-to-pdf`: carpeta o ZIP con imágenes, responde PDF.
+- `POST /api/v1/files/compress-folder`: carpeta o ZIP con imágenes y `max_side` opcional; responde un ZIP con cada imagen optimizada como en `compress-image`, conservando las subcarpetas.
+- `POST /api/v1/files/standardize-folder`: carpeta o ZIP con imágenes y `extension` (`.jpg`, `.png` o `.webp`); responde un ZIP con todas en ese formato. Las que ya lo tenían se copian sin tocar; al pasar a JPG lo transparente queda blanco.
+- `POST /api/v1/files/folder-to-pdf`: carpeta o ZIP con imágenes, responde PDF optimizado.
 - `POST /api/v1/files/word-to-pdf`: documento DOCX, responde PDF.
+
+Las operaciones de carpeta reciben un ZIP en `file` o las imágenes de una carpeta en `files` (varias partes con el mismo nombre de campo); el nombre de archivo de cada parte es su ruta relativa (`viaje/playa/foto.jpg`) y con él se rehacen las subcarpetas. Se rechazan rutas con `..` o unidades, y aplican los mismos límites que a un ZIP (`APP_MAX_ZIP_ENTRIES`, `APP_MAX_UPLOAD_MB` sobre el total).
 
 Los archivos se suben por multipart/form-data y los resultados se descargan en la respuesta. Todo error (incluidos 404, 422 y 500) responde `{"detail": "texto", "request_id": "..."}`; el mismo `request_id` va en la cabecera `X-Request-ID` y en los logs, y sirve para dar soporte. Errores: `411` si la petición no declara su tamaño, `413` si el archivo supera el límite, `422` si el archivo o los parámetros no son válidos y `504` si la operación excede el tiempo permitido. Para convertir Word a PDF, `docx2pdf` necesita Microsoft Word en Windows/macOS; en Linux se requiere LibreOffice instalado. La conversión corre en un proceso aparte con el mismo tiempo límite de las demás operaciones (`APP_OPERATION_TIMEOUT_SECONDS`).
 

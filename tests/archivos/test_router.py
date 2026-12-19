@@ -17,14 +17,14 @@ def test_health_responde_ok(client):
     assert response.json() == {"status": "ok"}
 
 
-def test_compress_image_devuelve_un_jpg(client, png_bytes):
+def test_compress_image_conserva_el_formato_png(client, png_bytes):
     response = client.post(
         f"{API}/compress-image", files={"file": ("foto.png", png_bytes, "image/png")}, data={"name": "chica"}
     )
 
     assert response.status_code == 200
-    assert response.headers["content-type"] == "image/jpeg"
-    assert "chica.jpg" in response.headers["content-disposition"]
+    assert response.headers["content-type"] == "image/png"
+    assert "chica.png" in response.headers["content-disposition"]
 
 
 def test_compress_image_rechaza_una_extension_no_permitida(client):
@@ -277,3 +277,85 @@ def test_convert_image_acepta_webp_por_http(client, png_bytes):
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/webp"
     assert "salida.webp" in response.headers["content-disposition"]
+
+
+def _folder(png_bytes: bytes) -> list[tuple[str, tuple[str, bytes, str]]]:
+    return [
+        ("files", ("vacaciones/a.png", png_bytes, "image/png")),
+        ("files", ("vacaciones/playa/b.png", png_bytes, "image/png")),
+    ]
+
+
+@pytest.mark.parametrize("endpoint", ["images-to-pdf", "folder-to-pdf"])
+def test_endpoints_a_pdf_aceptan_una_carpeta(client, png_bytes, endpoint):
+    response = client.post(f"{API}/{endpoint}", files=_folder(png_bytes), data={"name": "doc"})
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF")
+
+
+def test_compress_folder_acepta_una_carpeta_y_conserva_subcarpetas(client, png_bytes):
+    import io
+    import zipfile
+
+    response = client.post(f"{API}/compress-folder", files=_folder(png_bytes), data={"max_side": "32"})
+
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert "vacaciones/playa/b.png" in archive.namelist()
+
+
+def test_standardize_folder_devuelve_un_zip_con_el_formato_elegido(client, png_bytes):
+    import io
+    import zipfile
+
+    response = client.post(f"{API}/standardize-folder", files=_folder(png_bytes), data={"extension": ".webp"})
+
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert "vacaciones/a.webp" in archive.namelist()
+
+
+def test_standardize_folder_acepta_un_zip(client, zip_with_images):
+    response = client.post(
+        f"{API}/standardize-folder",
+        files={"file": ("fotos.zip", zip_with_images, "application/zip")},
+        data={"extension": ".jpg"},
+    )
+
+    assert response.status_code == 200
+    assert response.content[:2] == b"PK"
+
+
+def test_una_operacion_de_carpeta_sin_archivos_responde_422(client):
+    response = client.post(f"{API}/standardize-folder", data={"extension": ".jpg"})
+
+    assert response.status_code == 422
+    assert "carpeta" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("filename", ["../fuera.png", "C:/fuera.png", "a/../../fuera.png"])
+def test_una_carpeta_no_puede_escribir_fuera_del_directorio(client, png_bytes, filename):
+    response = client.post(f"{API}/compress-folder", files=[("files", (filename, png_bytes, "image/png"))])
+
+    assert response.status_code in {200, 422}
+    if response.status_code == 200:  # se descartan `..` y la ruta queda dentro
+        import io
+        import zipfile
+
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert all(".." not in name for name in archive.namelist())
+
+
+def test_una_carpeta_con_archivos_que_no_son_imagen_responde_422(client):
+    response = client.post(f"{API}/compress-folder", files=[("files", ("notas.txt", b"hola", "text/plain"))])
+
+    assert response.status_code == 422
+
+
+def test_compress_image_con_tamano_maximo_fuera_de_rango_responde_422(client, png_bytes):
+    response = client.post(
+        f"{API}/compress-image", files={"file": ("foto.png", png_bytes, "image/png")}, data={"max_side": "5"}
+    )
+
+    assert response.status_code == 422

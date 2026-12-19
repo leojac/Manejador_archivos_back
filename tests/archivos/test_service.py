@@ -21,9 +21,9 @@ def _write_docx(path):
         archive.writestr("[Content_Types].xml", "<Types/>")
 
 
-def test_compress_image_genera_jpg_con_el_nombre_pedido(tmp_path, png_bytes):
-    source = tmp_path / "origen.png"
-    source.write_bytes(png_bytes)
+def test_compress_image_genera_jpg_con_el_nombre_pedido(tmp_path):
+    source = tmp_path / "origen.jpg"
+    _photo(source, "JPEG")
 
     result = operations.compress_image(source, tmp_path, "salida")
 
@@ -46,7 +46,7 @@ def test_el_nombre_de_salida_no_puede_salirse_del_directorio(tmp_path, png_bytes
     result = operations.compress_image(source, tmp_path, "../../escape")
 
     assert result.parent == tmp_path
-    assert result.name == "escape.jpg"
+    assert result.name == "escape.png"
 
 
 def test_nombre_de_salida_vacio_falla(tmp_path, png_bytes):
@@ -309,3 +309,122 @@ def test_convert_image_genera_un_webp_valido(tmp_path, png_bytes):
     result = operations.convert_image(source, tmp_path, "nuevo", ".webp")
 
     assert result.read_bytes()[:4] == b"RIFF" and result.read_bytes()[8:12] == b"WEBP"
+
+
+def _photo(path: Path, fmt: str, size: tuple[int, int] = (400, 300), mode: str = "RGB") -> None:
+    """Imagen con ruido: a diferencia de un color plano, se comprime como una foto real."""
+    noise = Image.effect_noise(size, 60).convert(mode)
+    noise.save(path, fmt)
+
+
+@pytest.mark.parametrize(
+    ("name", "fmt", "expected"),
+    [
+        ("a.png", "PNG", ".png"),
+        ("a.webp", "WEBP", ".webp"),
+        ("a.jpeg", "JPEG", ".jpeg"),
+        ("a.bmp", "BMP", ".jpg"),
+        ("a.tif", "TIFF", ".jpg"),
+    ],
+)
+def test_compress_image_conserva_el_formato_web_y_pasa_bmp_y_tiff_a_jpg(tmp_path, name, fmt, expected):
+    source = tmp_path / name
+    _photo(source, fmt)
+
+    result = operations.compress_image(source, tmp_path, "salida")
+
+    assert result.suffix == expected
+    assert result.stat().st_size <= source.stat().st_size
+
+
+def test_compress_image_conserva_la_transparencia_de_un_png(tmp_path):
+    source = tmp_path / "logo.png"
+    _transparent_png(source)
+
+    result = operations.compress_image(source, tmp_path, "salida")
+
+    with Image.open(result) as optimized:
+        assert optimized.convert("RGBA").getpixel((0, 0))[3] == 0
+
+
+def test_compress_image_reduce_al_tamano_maximo(tmp_path):
+    source = tmp_path / "grande.jpg"
+    _photo(source, "JPEG", size=(800, 400))
+
+    result = operations.compress_image(source, tmp_path, "salida", max_side=200)
+
+    with Image.open(result) as optimized:
+        assert optimized.size == (200, 100)
+
+
+def test_compress_image_si_no_gana_nada_deja_el_original(tmp_path):
+    source = tmp_path / "ya_optimizada.jpg"
+    _photo(source, "JPEG")
+    Image.open(source).save(source, "JPEG", quality=10)  # ya muy comprimida: re-codificarla pesaría más
+
+    result = operations.compress_image(source, tmp_path, "salida")
+
+    assert result.read_bytes() == source.read_bytes()
+
+
+def test_compress_image_rechaza_un_tamano_maximo_absurdo(tmp_path, png_bytes):
+    source = tmp_path / "origen.png"
+    source.write_bytes(png_bytes)
+
+    with pytest.raises(operations.FileOperationError, match="tamaño máximo"):
+        operations.compress_image(source, tmp_path, "salida", max_side=1)
+
+
+def test_compress_images_zip_pasa_bmp_a_jpg_sin_pisar_nombres(tmp_path):
+    source_dir = tmp_path / "in"
+    source_dir.mkdir()
+    _photo(source_dir / "foto.bmp", "BMP")
+    _photo(source_dir / "foto.jpg", "JPEG")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    result = operations.compress_images_zip(source_dir, output_dir, "optimizadas")
+
+    with zipfile.ZipFile(result) as archive:
+        assert sorted(archive.namelist()) == ["foto-2.jpg", "foto.jpg"]
+
+
+def test_standardize_folder_deja_todo_en_el_formato_elegido(tmp_path):
+    source_dir = tmp_path / "in"
+    (source_dir / "sub").mkdir(parents=True)
+    _photo(source_dir / "a.png", "PNG")
+    _photo(source_dir / "sub" / "b.bmp", "BMP")
+    _photo(source_dir / "c.webp", "WEBP")
+    _photo(source_dir / "d.jpeg", "JPEG")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    result = operations.standardize_folder(source_dir, output_dir, "jpgs", ".jpg")
+
+    with zipfile.ZipFile(result) as archive:
+        files = sorted(name for name in archive.namelist() if not name.endswith("/"))
+        assert files == ["a.jpg", "c.jpg", "d.jpg", "sub/b.jpg"]
+        for name in files:
+            assert archive.read(name)[:3] == b"\xff\xd8\xff"
+        assert archive.read("d.jpg") == (source_dir / "d.jpeg").read_bytes()  # ya era JPG: se copia tal cual
+
+
+def test_standardize_folder_a_jpg_pone_fondo_blanco_a_lo_transparente(tmp_path):
+    source_dir = tmp_path / "in"
+    source_dir.mkdir()
+    _transparent_png(source_dir / "logo.png")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    result = operations.standardize_folder(source_dir, output_dir, "jpgs", ".jpg")
+
+    with zipfile.ZipFile(result) as archive, Image.open(archive.open("logo.jpg")) as converted:
+        assert all(channel > 245 for channel in converted.getpixel((0, 0)))
+
+
+def test_standardize_folder_rechaza_formatos_no_estandar(tmp_path, png_bytes):
+    source_dir = tmp_path / "in"
+    _write_images(source_dir, png_bytes)
+
+    with pytest.raises(operations.FileOperationError, match="Formato no permitido"):
+        operations.standardize_folder(source_dir, tmp_path, "x", ".ico")

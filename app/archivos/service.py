@@ -1,5 +1,6 @@
 """Operaciones de imagen, PDF y documentos que antes ejecutaba la interfaz de escritorio."""
 
+from collections.abc import Callable
 import logging
 from pathlib import Path
 import shutil
@@ -8,7 +9,7 @@ import sys
 import zipfile
 import zlib
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 import img2pdf
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,14 @@ OUTPUT_IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp":
 # El tipo real lo decide el contenido: Pillow solo intenta abrir estos formatos.
 INPUT_IMAGE_FORMATS = ("JPEG", "PNG", "BMP", "TIFF", "WEBP")
 TRANSPARENT_FORMATS = {".png", ".webp", ".ico"}
+# Formatos de destino para estandarizar una carpeta: los que cualquier navegador o programa abre.
+STANDARD_FORMATS = {".jpg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+# Optimizar conserva estos formatos; BMP y TIFF no tienen compresión útil y pasan a JPG.
+WEB_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+OPTIMIZE_QUALITY = {"JPEG": 82, "WEBP": 80}
+STANDARDIZE_QUALITY = 90
+MIN_MAX_SIDE = 16
+MAX_MAX_SIDE = 10_000
 
 
 class FileOperationError(ValueError):
@@ -39,11 +48,66 @@ def _has_transparency(image: Image.Image) -> bool:
     return "A" in image.getbands() or "transparency" in image.info
 
 
-def compress_image(source: Path, output_dir: Path, name: str) -> Path:
-    output = output_dir / f"{_safe_name(name)}.jpg"
+def _flatten(image: Image.Image, background: tuple[int, int, int] = (255, 255, 255)) -> Image.Image:
+    """Para formatos sin transparencia: pinta lo transparente de blanco en lugar de negro."""
+    if not _has_transparency(image):
+        return image.convert("RGB")
+    rgba = image.convert("RGBA")
+    canvas = Image.new("RGB", rgba.size, background)
+    canvas.paste(rgba, mask=rgba.getchannel("A"))
+    return canvas
+
+
+def _prepare(image: Image.Image, max_side: int | None) -> Image.Image:
+    """Aplica la rotación guardada en EXIF (luego se descarta) y reduce si pasa del lado máximo."""
+    prepared = ImageOps.exif_transpose(image)
+    if max_side and max(prepared.size) > max_side:
+        prepared = prepared.copy() if prepared is image else prepared  # thumbnail modifica en sitio
+        prepared.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    return prepared
+
+
+def _save_as(image: Image.Image, target: Path, quality: int) -> None:
+    fmt = WEB_FORMATS[target.suffix.lower()]
+    if fmt == "JPEG":
+        _flatten(image).save(target, "JPEG", quality=quality, optimize=True, progressive=True)
+    elif fmt == "WEBP":
+        image.convert("RGBA" if _has_transparency(image) else "RGB").save(target, "WEBP", quality=quality, method=6)
+    else:
+        converted = image.convert("RGBA" if _has_transparency(image) else "RGB")
+        # Si la imagen tiene 256 colores o menos, la paleta la reduce sin perder nada.
+        if converted.getcolors(256) is not None:
+            converted = converted.quantize(256, dither=Image.Dither.NONE)
+        converted.save(target, "PNG", optimize=True)
+
+
+def optimized_extension(suffix: str) -> str:
+    """Extensión que conserva una imagen al optimizarla."""
+    suffix = suffix.lower()
+    return suffix if suffix in WEB_FORMATS else ".jpg"
+
+
+def _check_max_side(max_side: int | None) -> None:
+    if max_side is not None and not MIN_MAX_SIDE <= max_side <= MAX_MAX_SIDE:
+        raise FileOperationError(f"El tamaño máximo debe estar entre {MIN_MAX_SIDE} y {MAX_MAX_SIDE} píxeles.")
+
+
+def _optimize_to(source: Path, target: Path, max_side: int | None) -> None:
+    """Optimiza `source` en `target`. Si no se gana nada, deja el original tal cual."""
+    with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
+        resized = bool(max_side) and max(image.size) > (max_side or 0)
+        prepared = _prepare(image, max_side)
+        _save_as(prepared, target, OPTIMIZE_QUALITY.get(WEB_FORMATS[target.suffix.lower()], 0))
+    same_format = optimized_extension(source.suffix) == source.suffix.lower()
+    if same_format and not resized and target.stat().st_size >= source.stat().st_size:
+        shutil.copyfile(source, target)
+
+
+def compress_image(source: Path, output_dir: Path, name: str, max_side: int | None = None) -> Path:
+    _check_max_side(max_side)
+    output = output_dir / f"{_safe_name(name)}{optimized_extension(source.suffix)}"
     try:
-        with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
-            image.convert("RGB").save(output, "JPEG", optimize=True, quality=50)
+        _optimize_to(source, output, max_side)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise FileOperationError("El archivo no es una imagen válida.") from exc
     return output
@@ -70,7 +134,7 @@ def convert_image(source: Path, output_dir: Path, name: str, extension: str) -> 
 def images_to_pdf(source_dir: Path, output_dir: Path, name: str) -> Path:
     images = _images(source_dir)
     if not images:
-        raise FileOperationError("El archivo ZIP no contiene imágenes compatibles.")
+        raise FileOperationError("La carpeta no contiene imágenes compatibles.")
     output = output_dir / f"{_safe_name(name)}.pdf"
     try:
         output.write_bytes(img2pdf.convert([str(path) for path in images]))
@@ -79,33 +143,74 @@ def images_to_pdf(source_dir: Path, output_dir: Path, name: str) -> Path:
     return output
 
 
-def compress_images_zip(source_dir: Path, output_dir: Path, name: str) -> Path:
+def _unique(target: Path) -> Path:
+    """`foto.bmp` y `foto.jpg` acaban ambas en `foto.jpg`: la segunda se guarda como `foto-2.jpg`."""
+    candidate, counter = target, 2
+    while candidate.exists():
+        candidate = target.with_name(f"{target.stem}-{counter}{target.suffix}")
+        counter += 1
+    return candidate
+
+
+def _process_folder(
+    source_dir: Path,
+    output_dir: Path,
+    name: str,
+    process: Callable[[Path, Path], None],
+    suffix_for: Callable[[Path], str],
+) -> Path:
+    """Recorre las imágenes conservando las subcarpetas y entrega el resultado en un ZIP."""
     images = _images(source_dir)
     if not images:
-        raise FileOperationError("El archivo ZIP no contiene imágenes compatibles.")
+        raise FileOperationError("La carpeta no contiene imágenes compatibles.")
     result_dir = output_dir / _safe_name(name)
     result_dir.mkdir()
     for source in images:
         relative = source.relative_to(source_dir)
-        target = result_dir / relative
+        target = _unique(result_dir / relative.with_suffix(suffix_for(source)))
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
-                if target.suffix.lower() in {".jpg", ".jpeg"}:
-                    image.convert("RGB").save(target, optimize=True, quality=50)
-                else:
-                    image.save(target, optimize=True, quality=50)
+            process(source, target)
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-            raise FileOperationError(f"No se pudo procesar {relative.name}.") from exc
+            raise FileOperationError(f"No se pudo procesar {relative.as_posix()}.") from exc
     archive = output_dir / f"{result_dir.name}.zip"
     shutil.make_archive(str(archive.with_suffix("")), "zip", result_dir)
     return archive
 
 
+def compress_images_zip(source_dir: Path, output_dir: Path, name: str, max_side: int | None = None) -> Path:
+    """Optimiza cada imagen sin cambiar su formato (salvo BMP y TIFF, que pasan a JPG)."""
+    _check_max_side(max_side)
+    return _process_folder(
+        source_dir,
+        output_dir,
+        name,
+        lambda source, target: _optimize_to(source, target, max_side),
+        lambda source: optimized_extension(source.suffix),
+    )
+
+
+def standardize_folder(source_dir: Path, output_dir: Path, name: str, extension: str) -> Path:
+    """Deja todas las imágenes en un mismo formato; las que ya lo tienen se copian sin tocar."""
+    extension = ".jpg" if extension.lower() == ".jpeg" else extension.lower()
+    if extension not in STANDARD_FORMATS:
+        raise FileOperationError("Formato no permitido. Usa .jpg, .png o .webp.")
+
+    def convert(source: Path, target: Path) -> None:
+        current = ".jpg" if source.suffix.lower() == ".jpeg" else source.suffix.lower()
+        if current == extension:
+            shutil.copyfile(source, target)
+            return
+        with Image.open(source, formats=INPUT_IMAGE_FORMATS) as image:
+            _save_as(_prepare(image, None), target, STANDARDIZE_QUALITY)
+
+    return _process_folder(source_dir, output_dir, name, convert, lambda _source: extension)
+
+
 def compress_folder_to_pdf(source_dir: Path, output_dir: Path, name: str) -> Path:
     images = _images(source_dir)
     if not images:
-        raise FileOperationError("El archivo ZIP no contiene imágenes compatibles.")
+        raise FileOperationError("La carpeta no contiene imágenes compatibles.")
     optimized = output_dir / "imagenes_optimizadas"
     optimized.mkdir()
     for index, source in enumerate(images, start=1):
